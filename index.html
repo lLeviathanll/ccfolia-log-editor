@@ -349,7 +349,7 @@ input[type="color"] { width:30px; height:24px; border:1px solid var(--border); b
 'use strict';
 
 // ── 버전 ──────────────────────────────────────────────────────────
-const VERSION = '2.2.3';
+const VERSION = '2.2.4';
 
 // ── 상태 ──────────────────────────────────────────────────────────
 const S = {
@@ -1350,7 +1350,15 @@ function doRefreshPreview() {
 }
 
 // 캐릭터 색상/탭 배경색 설정을 CSS 변수 선언 목록으로 변환 (미리보기/다운로드 공통)
-function computeRootVarDecls(keyCssIdx, tabCssIdx) {
+// 탭 이름을 안전한 CSS 커스텀 프로퍼티 이름 조각으로 변환. 등장 순서 기반 인덱스가 아니라
+// 탭 이름 자체로 변수 이름을 만들기 때문에, 탭을 숨기거나 필터링해서 목록이 바뀌어도
+// 같은 탭은 항상 같은 CSS 변수를 가리킨다 - 번호가 밀리면서 색이 엉뚱한 탭으로 넘어가는
+// 문제가 구조적으로 발생할 수 없다.
+function tabVarSuffix(tab) {
+  return String(tab).replace(/[^a-zA-Z0-9_-]/g, c => '_' + c.charCodeAt(0).toString(16));
+}
+
+function computeRootVarDecls(keyCssIdx, tabs) {
   const rootVarDecls = [];
   Object.keys(keyCssIdx).forEach(key => {
     if (S.speakerColorsEnabled[key] !== false) {
@@ -1358,8 +1366,8 @@ function computeRootVarDecls(keyCssIdx, tabCssIdx) {
       if (c) rootVarDecls.push(`--ck${keyCssIdx[key]}:${c}`);
     }
   });
-  Object.keys(tabCssIdx).forEach(tab => {
-    if (S.tabBgColorsEnabled[tab] && S.tabBgColors[tab]) rootVarDecls.push(`--tbg${tabCssIdx[tab]}:${S.tabBgColors[tab]}`);
+  tabs.forEach(tab => {
+    if (S.tabBgColorsEnabled[tab] && S.tabBgColors[tab]) rootVarDecls.push(`--tbg-${tabVarSuffix(tab)}:${S.tabBgColors[tab]}`);
   });
   return rootVarDecls;
 }
@@ -1377,18 +1385,19 @@ function renderPreviewList() {
   const showDate = $('opt-date').checked;
   const list = S.edited.filter(e => !e.hidden && S.outputTabs.has(e.tab));
 
-  // 색상/탭배경 CSS 변수 인덱스 계산
+  // 화자 색상은 여전히 등장 순서 인덱스를 쓰고(--ck0, --ck1...), 탭 배경색은 탭 이름 기반이라
+  // 인덱스가 필요 없다 (tabVarSuffix가 그때그때 계산).
   const keyCssIdx = {};
-  const tabCssIdx = {};
+  const tabsSeen = new Set();
   function keyIdx(key) { if (!(key in keyCssIdx)) keyCssIdx[key] = Object.keys(keyCssIdx).length; return keyCssIdx[key]; }
-  function tabIdx(tab) { if (!(tab in tabCssIdx)) tabCssIdx[tab] = Object.keys(tabCssIdx).length; return tabCssIdx[tab]; }
-  list.forEach(e => { tabIdx(e.tab); if (e.tab !== 'other') keyIdx(e.key); });
+  list.forEach(e => { tabsSeen.add(e.tab); if (e.tab !== 'other') keyIdx(e.key); });
   S._keyCssIdx = keyCssIdx;
-  S._tabCssIdx = tabCssIdx;
 
-  const rootVarDecls = computeRootVarDecls(keyCssIdx, tabCssIdx);
-
-  S._pStyleEl.textContent = previewCssBlock(theme, rootVarDecls, ':host');
+  // 라이브 미리보기의 색상은 :host CSS 규칙이 아니라 항상 인라인 스타일로만 관리한다.
+  // CSS 규칙과 인라인이 같은 변수를 동시에 관리하면, 체크박스를 꺼서 인라인 값을 지워도
+  // (removeProperty) CSS 규칙에 박힌 예전 값이 다시 드러나는 문제가 있었다.
+  S._pStyleEl.textContent = previewCssBlock(theme, [], ':host');
+  applyHostColorVars(keyCssIdx, [...tabsSeen]);
   S._pTitleEl.textContent = title;
   S._pRootEl.className = `sp-root ${showTab?'':'hide-tab'} ${showImg?'':'hide-img'} ${showDate?'':'hide-date'}`;
 
@@ -1428,7 +1437,7 @@ function renderVisiblePreviewRows() {
 
   if (!S._pElByIdx) S._pElByIdx = new Map();
   const keyIdxLookup = key => S._keyCssIdx[key];
-  const tabIdxLookup = tab => S._tabCssIdx[tab];
+  const tabIdxLookup = tab => tabVarSuffix(tab);
 
   // 더 이상 필요 없는 기존 항목들을 재활용 풀로 회수 (DOM에서 떼지 않고 재사용 대기)
   const pool = [];
@@ -1534,6 +1543,12 @@ function patchTheme(themeName) {
   host.style.setProperty('--other-color', themeName === 'dark' ? '#707070' : '#aaaaaa');
   host.style.setProperty('--dice-name-bg', themeName === 'dark' ? '#111' : '#2a2a2a');
 }
+// 목록에 등장하는 화자/탭 각각에 대해 patchSpeakerColor/patchTabBgColor와 동일한 로직으로
+// 인라인 스타일을 세팅한다 (renderPreviewList가 전체 다시 그릴 때 한 번에 적용하는 용도).
+function applyHostColorVars(keyCssIdx, tabs) {
+  Object.keys(keyCssIdx).forEach(key => patchSpeakerColor(key, S.speakerColorsEnabled[key] !== false, S.speakerColors[key]));
+  tabs.forEach(tab => patchTabBgColor(tab, !!S.tabBgColorsEnabled[tab], S.tabBgColors[tab]));
+}
 function patchSpeakerColor(key, enabled, color) {
   const host = $('preview-host'); if (!host || !S._keyCssIdx) return;
   const idx = S._keyCssIdx[key];
@@ -1542,11 +1557,10 @@ function patchSpeakerColor(key, enabled, color) {
   else host.style.removeProperty(`--ck${idx}`);
 }
 function patchTabBgColor(tab, enabled, color) {
-  const host = $('preview-host'); if (!host || !S._tabCssIdx) return;
-  const idx = S._tabCssIdx[tab];
-  if (idx == null) return;
-  if (enabled && color) host.style.setProperty(`--tbg${idx}`, color);
-  else host.style.removeProperty(`--tbg${idx}`);
+  const host = $('preview-host'); if (!host) return;
+  const suffix = tabVarSuffix(tab);
+  if (enabled && color) host.style.setProperty(`--tbg-${suffix}`, color);
+  else host.style.removeProperty(`--tbg-${suffix}`);
 }
 function patchSpeakerImage(key, enabled, uniformUrl) {
   if (!S._pShadow || !S._keyCssIdx) return;
@@ -1895,10 +1909,10 @@ function renderEntryHtml(e, keyIdx, tabIdx, imgIdx, idx) {
   const tIdx = tabIdx(e.tab);
 
   if (e.tab === 'other') {
-    return `<div class="entry entry-inline" style="background:var(--tbg${tIdx}, var(--card))"><span class="speaker-inline"><span class="speaker-other">${nameHtml}</span><span class="sep"> : </span><span class="body-inline">${msg}</span></span></div>`;
+    return `<div class="entry entry-inline" style="background:var(--tbg-${tIdx}, var(--card))"><span class="speaker-inline"><span class="speaker-other">${nameHtml}</span><span class="sep"> : </span><span class="body-inline">${msg}</span></span></div>`;
   }
   if (e.name === 'system') {
-    return `<div class="entry entry-dice" style="background:var(--tbg${tIdx}, transparent)"><span class="dice-name">${nameHtml}</span><span class="dice-body" style="color:${e.color}">${msg}</span></div>`;
+    return `<div class="entry entry-dice" style="background:var(--tbg-${tIdx}, transparent)"><span class="dice-name">${nameHtml}</span><span class="dice-body" style="color:${e.color}">${msg}</span></div>`;
   }
   const kIdx = keyIdx(e.key);
   const badge = `<span class="badge">${esc(e.tab)}</span>`;
@@ -1923,10 +1937,10 @@ function renderEntryHtml(e, keyIdx, tabIdx, imgIdx, idx) {
   const grade = getDiceGrade(e.message);
   if (grade !== null) {
     const diceColor = DICE_COLOR[grade] || 'var(--text)';
-    return `<div class="entry entry-dice" style="background:var(--tbg${tIdx}, transparent)"><span class="dice-name">${nameHtml}</span><span class="dice-body" style="color:${diceColor}">${msg}</span></div>`;
+    return `<div class="entry entry-dice" style="background:var(--tbg-${tIdx}, transparent)"><span class="dice-name">${nameHtml}</span><span class="dice-body" style="color:${diceColor}">${msg}</span></div>`;
   }
 
-  return `<div class="entry" style="background:var(--tbg${tIdx}, var(--card))"><span class="entry-img-slot">${imgTag}</span><div class="entry-content"><div class="entry-head"><span class="speaker" style="color:var(--ck${kIdx}, ${e.color})" data-key="${kIdx}">${nameHtml}</span>${badge}${timeTag}</div><div class="entry-body">${msg}</div></div></div>`;
+  return `<div class="entry" style="background:var(--tbg-${tIdx}, var(--card))"><span class="entry-img-slot">${imgTag}</span><div class="entry-content"><div class="entry-head"><span class="speaker" style="color:var(--ck${kIdx}, ${e.color})" data-key="${kIdx}">${nameHtml}</span>${badge}${timeTag}</div><div class="entry-body">${msg}</div></div></div>`;
 }
 
 // 미리보기/다운로드 공통 CSS. rootSelector는 다운로드(정적 문서)면 ':root', Shadow DOM 미리보기면 ':host'.
@@ -1972,17 +1986,18 @@ mark.search-mark-current{background:#ff7a1a;color:#fff}
 }
 
 function buildOutputHtml({ title, theme, showTab, showImg, showDate, entries, updateIndexMap = false }) {
-  // 색상/탭배경 패치용 안정적인 숫자 인덱스 (임의 문자열을 CSS 변수명으로 못 쓰니 매핑).
+  // 화자 색상 패치용 안정적인 숫자 인덱스 (임의 문자열을 CSS 변수명으로 못 쓰니 매핑).
   // updateIndexMap이 true일 때만(=실시간 미리보기 생성 시) 전역(S)에 동기화한다.
+  // 탭 배경색은 tabVarSuffix로 이름 기반 변수를 쓰므로 별도 인덱스가 필요 없다.
   const keyCssIdx = {};
-  const tabCssIdx = {};
+  const tabsSeen = new Set();
   function keyIdx(key) {
     if (!(key in keyCssIdx)) keyCssIdx[key] = Object.keys(keyCssIdx).length;
     return keyCssIdx[key];
   }
   function tabIdx(tab) {
-    if (!(tab in tabCssIdx)) tabCssIdx[tab] = Object.keys(tabCssIdx).length;
-    return tabCssIdx[tab];
+    tabsSeen.add(tab);
+    return tabVarSuffix(tab);
   }
 
   // 이미지 URL 중복 제거: 같은 URL(특히 base64 이미지)이 메시지마다 통째로 복제되는 걸 막기 위해
@@ -2037,11 +2052,10 @@ function buildOutputHtml({ title, theme, showTab, showImg, showDate, entries, up
     tabBgColorsCustom: S.tabBgColorsCustom,
   });
 
-  const rootVarDecls = computeRootVarDecls(keyCssIdx, tabCssIdx);
+  const rootVarDecls = computeRootVarDecls(keyCssIdx, [...tabsSeen]);
 
   if (updateIndexMap) {
     S._keyCssIdx = keyCssIdx;
-    S._tabCssIdx = tabCssIdx;
   }
 
   const bodyClass = `${showTab?'':'hide-tab'} ${showImg?'':'hide-img'} ${showDate?'':'hide-date'}`;
