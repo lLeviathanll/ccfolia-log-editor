@@ -364,14 +364,15 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '')
   .replace(/&/g,'&amp;').replace(/</g,'&lt;')
   .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-// CCFOLIA 신규 JSON 내보내기는 text 필드에 &quot; 등 HTML 엔티티가 글자 그대로 들어있다.
+// CCFOLIA 신규 JSON 내보내기는 text 필드에 &quot; 등 HTML 엔티티와 줄바꿈 <br>이 글자 그대로 들어있다.
+// <br>은 반드시 디코딩 전에 \n으로 바꾼다 (채팅에 직접 친 "<br>" 글자는 &lt;br&gt;로 들어와 구분됨).
 // <textarea>에 innerHTML로 넣었다가 .value로 꺼내면 모든 엔티티(&amp; &lt; &gt; &quot; &#39; 등)가
 // 브라우저 표준에 따라 정확히 디코딩된다. 엘리먼트 하나를 재사용해 대용량 로그에서도 가볍게 처리.
 let _decodeEl = null;
 const decodeHtmlEntities = s => {
   if (s == null || s === '') return '';
   if (!_decodeEl) _decodeEl = document.createElement('textarea');
-  _decodeEl.innerHTML = s;
+  _decodeEl.innerHTML = s.replace(/<br\s*\/?>/gi, '\n');
   return _decodeEl.value;
 };
 const entryTimeLabel = e => {
@@ -611,14 +612,13 @@ function processJsonV2(filename, raw) {
     // channel은 비밀 탭의 경우 임의 내부 ID라 channelName(사람이 읽을 수 있는 라벨)을 우선 사용
     const tab = String(m.channelName ?? m.channel ?? 'other').trim() || 'other';
 
-    // CCFOLIA 신규 내보내기부터 text/roll.result에 &quot; 같은 HTML 엔티티가 글자 그대로 들어있어 디코딩 필요
-    // (HTML 포맷은 DOMParser가 자동으로 디코딩해주지만 JSON은 날것의 문자열이라 직접 처리해야 함)
+    // HTML로 인코딩되는 건 text뿐이다 (name, channelName, roll.result는 일반 텍스트라 디코딩하지 않음)
     let message = decodeHtmlEntities(String(m.text ?? ''));
     const roll = m.extend && m.extend.roll;
     // success/critical/fumble 같은 구조화된 값은 신뢰할 수 없는 것으로 확인되어(같은 판정 패턴이
     // 로그마다 다르게 세팅됨) 쓰지 않고, 결과 문자열을 메시지에 합쳐서 기존 텍스트 판별 로직을 그대로 재사용한다.
     if (roll && roll.result) {
-      const rollText = decodeHtmlEntities(String(roll.result).trim());
+      const rollText = String(roll.result).trim();
       message = message ? `${message}\n${rollText}` : rollText;
     }
     message = message.trim();
@@ -674,6 +674,9 @@ function parseCcfoliaHtmlV2(htmlText) {
   while ((im = imgRegex.exec(styleText))) {
     imageMap[im[1]] = im[3];
   }
+
+  // textContent는 <br>을 무시해 앞뒤 문장이 붙으므로 미리 줄바꿈 문자로 바꿔둔다
+  doc.querySelectorAll('.message-text br').forEach(br => br.replaceWith('\n'));
 
   doc.querySelectorAll('article.message').forEach(article => {
     const speakerEl = article.querySelector('.speaker');
